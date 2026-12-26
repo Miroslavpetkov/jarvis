@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+<meta charset="utf-8">
+<title>Jarvis</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self' wss://generativelanguage.googleapis.com; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#02080d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Jarvis">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-s="idle">
+<canvas id="cv" aria-hidden="true"></canvas>
+<main id="hud">
+  <header>
+    <div><b id="clock"></b><span id="date"></span></div>
+    <button id="gear" type="button" aria-label="Настройки">
+      <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+    </button>
+  </header>
+  <button id="core" type="button" aria-label="Говори с Jarvis"></button>
+  <section id="talk">
+    <p id="state" role="status">Докосни ме и говори</p>
+    <p id="you"></p>
+    <p id="he"></p>
+    <p id="note" role="alert"></p>
+  </section>
+  <button id="end" type="button" hidden>Край</button>
+</main>
+
+<section class="sheet" id="install" hidden>
+  <h1>Сложи Jarvis на началния екран</h1>
+  <ol>
+    <li>Отвори тази страница в <b>Safari</b>.</li>
+    <li>Натисни <b>Споделяне</b>, квадратчето със стрелка нагоре. Ако не го виждаш, първо натисни трите точки долу вдясно.</li>
+    <li>Избери <b>Към Начален екран</b> и остави „Отваряне като уеб приложение“ включено.</li>
+    <li>Отвори Jarvis от новата икона. Ключът се слага там, не тук.</li>
+  </ol>
+  <button class="ghost" id="skip" type="button">Продължи в браузъра</button>
+</section>
+
+<section class="sheet" id="setup" hidden>
+  <h1>Дай ми глас</h1>
+  <p>Трябва ми безплатен ключ за Gemini Live на Google. Чрез него чувам и говоря.</p>
+  <ol>
+    <li><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Отвори Google AI Studio</a> и влез с Google акаунта си.</li>
+    <li>Натисни <b>Create API key</b> и копирай ключа.</li>
+    <li>Върни се и го постави тук.</li>
+  </ol>
+  <form id="keyForm">
+    <label for="key">Ключ</label>
+    <input id="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+    <button type="submit">Включи Jarvis</button>
+  </form>
+  <p class="small">Ключът остава само в това приложение и се праща единствено до Google. Гласът ти също отива при Google, затова не диктувай поверителни неща по дела на клиенти.</p>
+</section>
+
+<section class="sheet" id="settings" hidden>
+  <h1>Настройки</h1>
+  <label for="name">Как да се обръщам към теб</label>
+  <input id="name" maxlength="40" autocomplete="off">
+  <label for="voice">Глас</label>
+  <select id="voice">
+    <option value="Charon">Charon, спокоен и плътен</option>
+    <option value="Orus">Orus, твърд</option>
+    <option value="Algenib">Algenib, дрезгав</option>
+    <option value="Iapetus">Iapetus, ясен</option>
+    <option value="Fenrir">Fenrir, енергичен</option>
+    <option value="Kore">Kore, женски</option>
+  </select>
+  <label class="check"><input id="barge" type="checkbox"> Може да го прекъсвам, докато говори</label>
+  <p class="small">Изключи го, ако Jarvis се чува сам и спира по средата.</p>
+  <h2>Какво помни</h2>
+  <ul id="mem"></ul>
+  <button class="ghost" id="rekey" type="button">Смени ключа</button>
+  <button id="close" type="button">Готово</button>
+</section>
+<script src="orb.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
