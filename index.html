@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self' wss://generativelanguage.googleapis.com; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self' wss://generativelanguage.googleapis.com https://script.google.com https://script.googleusercontent.com; base-uri 'none'; form-action 'none'">
 <meta name="theme-color" content="#02080d">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -78,12 +78,21 @@
   </select>
   <label class="check"><input id="barge" type="checkbox"> Може да го прекъсвам, докато говори</label>
   <p class="small">Изключи го, ако Jarvis се чува сам и спира по средата.</p>
+  <h2>Поща, календар и файлове</h2>
+  <p id="linkState" role="status"></p>
+  <form id="linkForm">
+    <label for="code">Код за свързване</label>
+    <input id="code" inputmode="numeric" autocomplete="off" maxlength="12" required>
+    <button class="ghost" type="submit">Свържи</button>
+  </form>
+  <button class="ghost" id="unlink" type="button">Прекъсни връзката на този телефон</button>
   <h2>Какво помни</h2>
   <ul id="mem"></ul>
   <button class="ghost" id="rekey" type="button">Смени ключа</button>
   <button id="close" type="button">Готово</button>
 </section>
 <script src="orb.js"></script>
+<script src="config.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
