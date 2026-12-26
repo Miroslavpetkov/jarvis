@@ -39,3 +39,13 @@ header{width:100%;display:flex;justify-content:space-between;align-items:flex-st
 #mem li span{min-width:0;overflow-wrap:anywhere}
 #mem button{width:auto;margin:0;padding:0 8px;background:none;color:var(--glow);flex:none}
 @media(max-height:720px){#talk #he{font-size:17px}#clock{font-size:26px}}
+#ask{position:fixed;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom) + 12px);z-index:1;max-width:560px;max-height:72%;margin:auto;display:flex;flex-direction:column;background:#081a22;border:1px solid var(--glow);border-radius:24px;padding:20px}
+#ask h2{font-size:20px;line-height:1.2}
+#askRows{overflow-y:auto;min-height:0;margin:14px 0 18px;overscroll-behavior:contain}
+#askRows dt{color:var(--dim);font-size:14px}
+#askRows dd{margin:0 0 10px;overflow-wrap:anywhere;white-space:pre-wrap}
+#askRows .body{border-top:1px solid var(--line);padding-top:12px}
+#ask div{display:flex;gap:12px;flex:none}
+#ask div>*{flex:1;min-height:52px;border-radius:26px;display:grid;place-items:center;text-align:center;padding:0 12px}
+#askGo{background:var(--glow);color:#02151c;font-weight:600;text-decoration:none;cursor:pointer;user-select:none;-webkit-user-select:none}
+:disabled{opacity:.45}
