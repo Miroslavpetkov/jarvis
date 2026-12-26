@@ -84,7 +84,7 @@ const TOOLS_ = {
     const p = flat_(x.payload).find(q => q.filename && q.filename === String(a.name));
     if (!p) throw new Error('No such attachment');
     const d = p.body.attachmentId ? Gmail.Users.Messages.Attachments.get('me', x.id, p.body.attachmentId).data : p.body.data;
-    return doc_(Utilities.newBlob(typeof d === 'string' ? Utilities.base64DecodeWebSafe(d) : d), p.filename);
+    return doc_(Utilities.newBlob(typeof d === 'string' ? Utilities.base64DecodeWebSafe(d) : d), p.filename, p.mimeType);
   },
   list_tasks() {
     const out = [];
@@ -124,21 +124,43 @@ const TOOLS_ = {
   },
   read_file(a) {
     const f = Drive.Files.get(String(a.id), { fields: 'id,name,mimeType,size' });
-    const as = { 'application/vnd.google-apps.document': 'text/plain', 'application/vnd.google-apps.presentation': 'text/plain', 'application/vnd.google-apps.spreadsheet': 'text/csv' }[f.mimeType];
-    if (!as) return doc_(DriveApp.getFileById(f.id).getBlob(), f.name);
-    const r = Drive.Files.export(f.id, as, { alt: 'media' });
-    const s = typeof r === 'string' ? r : r && r.getDataAsString ? r.getDataAsString('UTF-8') : JSON.stringify(r);
-    return { name: f.name, text: s.slice(0, LIMIT), cut: s.length > LIMIT };
+    const s = google_(f);
+    return s === null ? doc_(DriveApp.getFileById(f.id).getBlob(), f.name, f.mimeType) : { name: f.name, text: s.slice(0, LIMIT), cut: s.length > LIMIT };
   }
 };
-/* Text of a Word or plain text file. */
-function doc_(blob, name) {
+/* Text of a Google Doc, Sheet or Slides; null for other files. */
+function google_(f) {
+  const t = f.mimeType.replace('application/vnd.google-apps.', '');
+  if (t === 'document') return body_((Docs.Documents.get(f.id).body || {}).content);
+  if (t === 'spreadsheet') {
+    const names = Sheets.Spreadsheets.get(f.id, { fields: 'sheets.properties.title' }).sheets.slice(0, 5).map(s => s.properties.title);
+    return names.map(n => {
+      const v = Sheets.Spreadsheets.Values.get(f.id, "'" + n.replace(/'/g, "''") + "'!A1:Z200").values || [];
+      return '[' + n + ']\n' + v.map(r => r.join(' | ')).join('\n');
+    }).join('\n\n');
+  }
+  if (t === 'presentation') return (Slides.Presentations.get(f.id).slides || []).map((s, i) => '[' + (i + 1) + '] ' + (s.pageElements || []).map(e => shape_(e.shape)).filter(Boolean).join('\n')).join('\n');
+  if (t !== f.mimeType) throw new Error('This kind of Google file has no readable text');
+  return null;
+}
+function body_(content) {
+  return (content || []).map(e => e.paragraph ? (e.paragraph.elements || []).map(x => x.textRun ? x.textRun.content : '').join('')
+    : e.table ? (e.table.tableRows || []).map(r => (r.tableCells || []).map(q => body_(q.content).trim()).join(' | ')).join('\n') + '\n' : '').join('');
+}
+function shape_(s) { return s && s.text ? (s.text.textElements || []).map(x => x.textRun ? x.textRun.content : '').join('').trim() : ''; }
+/* Text of a Word or plain text file. A PDF goes to the app as it is, and the app takes the text out. */
+function doc_(blob, name, type) {
   let s;
+  if (type === 'application/pdf' || /\.pdf$/i.test(name)) {
+    const b = blob.getBytes();
+    if (b.length > 12e6) return { name: name, text: null, note: 'This PDF is too big to read here.' };
+    return { name: name, pdf: Utilities.base64Encode(b) };
+  }
   if (/\.docx$/i.test(name)) {
     const x = Utilities.unzip(blob.setContentType('application/zip')).find(b => b.getName() === 'word/document.xml');
     s = strip_(x.getDataAsString('UTF-8').replace(/<\/w:p>/g, '\n').replace(/<w:tab\/>/g, ' ').replace(/<[^>]+>/g, ''));
   } else if (/\.(txt|csv|md|json|ics|html?)$/i.test(name)) s = strip_(blob.getDataAsString('UTF-8'));
-  else return { name: name, text: null, note: 'Only Google Docs, Sheets, Slides, Word (.docx) and plain text can be read, not this type.' };
+  else return { name: name, text: null, note: 'Only Google Docs, Sheets, Slides, Word (.docx), PDF and plain text can be read, not this type.' };
   return { name: name, text: s.slice(0, LIMIT), cut: s.length > LIMIT };
 }
 function head_(m, n) { const h = (m.payload.headers || []).find(x => x.name.toLowerCase() === n.toLowerCase()); return h ? h.value : ''; }
