@@ -1,5 +1,5 @@
 /**
- * Jarvis: чете пощата, календара и файловете на собственика. Само чете: разрешенията в appsscript.json са readonly.
+ * Jarvis: чете пощата, календара, файловете, задачите и контактите на собственика. Само чете: разрешенията в appsscript.json са readonly.
  * За да спреш достъпа, пусни unpairAll() или изтрий внедряването.
  */
 const LIMIT = 9000;
@@ -79,6 +79,34 @@ const TOOLS_ = {
     const body = pick('text/plain') || strip_(pick('text/html')) || x.snippet;
     return { from: head_(x, 'From'), to: head_(x, 'To'), subject: head_(x, 'Subject'), date: when_(Number(x.internalDate)), text: body.slice(0, LIMIT), attachments: parts.filter(p => p.filename).map(p => p.filename) };
   },
+  read_attachment(a) {
+    const x = Gmail.Users.Messages.get('me', String(a.id), { format: 'full' });
+    const p = flat_(x.payload).find(q => q.filename && q.filename === String(a.name));
+    if (!p) throw new Error('No such attachment');
+    const d = p.body.attachmentId ? Gmail.Users.Messages.Attachments.get('me', x.id, p.body.attachmentId).data : p.body.data;
+    return doc_(Utilities.newBlob(typeof d === 'string' ? Utilities.base64DecodeWebSafe(d) : d), p.filename);
+  },
+  list_tasks() {
+    const out = [];
+    (Tasks.Tasklists.list({ maxResults: 20 }).items || []).forEach(l =>
+      (Tasks.Tasks.list(l.id, { showCompleted: false, maxResults: 50 }).items || []).forEach(t => out.push({ list: l.title, title: t.title, due: t.due ? t.due.slice(0, 10) : undefined, notes: t.notes ? t.notes.slice(0, 300) : undefined })));
+    return out.slice(0, 80);
+  },
+  find_contact(a) {
+    const words = String(a.name || '').toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) throw new Error('Name needed');
+    const out = [];
+    let page;
+    do {
+      const r = People.People.Connections.list('people/me', { personFields: 'names,emailAddresses,phoneNumbers,organizations,birthdays', pageSize: 1000, ...(page ? { pageToken: page } : {}) });
+      (r.connections || []).forEach(p => {
+        const n = p.names && p.names[0] ? p.names[0].displayName : '', org = (p.organizations || []).map(o => o.name).join(', ');
+        if (words.every(w => (n + ' ' + org).toLowerCase().includes(w))) out.push({ name: n, organization: org || undefined, emails: (p.emailAddresses || []).map(e => e.value), phones: (p.phoneNumbers || []).map(e => e.value), birthday: ((p.birthdays || [])[0] || {}).date });
+      });
+      page = r.nextPageToken;
+    } while (page && out.length < 10);
+    return out.slice(0, 10);
+  },
   calendar_events(a) {
     const t0 = day_(a.start), t1 = day_(a.end);
     const out = [];
@@ -97,14 +125,22 @@ const TOOLS_ = {
   read_file(a) {
     const f = Drive.Files.get(String(a.id), { fields: 'id,name,mimeType,size' });
     const as = { 'application/vnd.google-apps.document': 'text/plain', 'application/vnd.google-apps.presentation': 'text/plain', 'application/vnd.google-apps.spreadsheet': 'text/csv' }[f.mimeType];
-    let r;
-    if (as) r = Drive.Files.export(f.id, as, { alt: 'media' });
-    else if (/^text\/|json/.test(f.mimeType) && Number(f.size) < 2e6) r = Drive.Files.get(f.id, { alt: 'media' });
-    else return { name: f.name, text: null, note: 'This file type cannot be read here, only Google Docs, Sheets, Slides and plain text.' };
+    if (!as) return doc_(DriveApp.getFileById(f.id).getBlob(), f.name);
+    const r = Drive.Files.export(f.id, as, { alt: 'media' });
     const s = typeof r === 'string' ? r : r && r.getDataAsString ? r.getDataAsString('UTF-8') : JSON.stringify(r);
     return { name: f.name, text: s.slice(0, LIMIT), cut: s.length > LIMIT };
   }
 };
+/* Text of a Word or plain text file. */
+function doc_(blob, name) {
+  let s;
+  if (/\.docx$/i.test(name)) {
+    const x = Utilities.unzip(blob.setContentType('application/zip')).find(b => b.getName() === 'word/document.xml');
+    s = strip_(x.getDataAsString('UTF-8').replace(/<\/w:p>/g, '\n').replace(/<w:tab\/>/g, ' ').replace(/<[^>]+>/g, ''));
+  } else if (/\.(txt|csv|md|json|ics|html?)$/i.test(name)) s = strip_(blob.getDataAsString('UTF-8'));
+  else return { name: name, text: null, note: 'Only Google Docs, Sheets, Slides, Word (.docx) and plain text can be read, not this type.' };
+  return { name: name, text: s.slice(0, LIMIT), cut: s.length > LIMIT };
+}
 function head_(m, n) { const h = (m.payload.headers || []).find(x => x.name.toLowerCase() === n.toLowerCase()); return h ? h.value : ''; }
 function flat_(p) { return p ? [p].concat(...(p.parts || []).map(flat_)) : []; }
 function text_(p) { const d = p.body.data; return Utilities.newBlob(typeof d === 'string' ? Utilities.base64DecodeWebSafe(d) : d).getDataAsString('UTF-8'); }
