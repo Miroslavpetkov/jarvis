@@ -49,3 +49,4 @@ header{width:100%;display:flex;justify-content:space-between;align-items:flex-st
 #ask div>*{flex:1;min-height:52px;border-radius:26px;display:grid;place-items:center;text-align:center;padding:0 12px}
 #askGo{background:var(--glow);color:#02151c;font-weight:600;text-decoration:none;cursor:pointer;user-select:none;-webkit-user-select:none}
 :disabled{opacity:.45}
+#hint{position:absolute;bottom:calc(env(safe-area-inset-bottom) + 18px);background:#0b2029;border-color:var(--gold)}
