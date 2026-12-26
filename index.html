@@ -67,6 +67,7 @@
     <input id="key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required>
     <button type="submit">Включи Jarvis</button>
   </form>
+  <button class="ghost" id="retry" type="button" hidden>Опитай със записания ключ</button>
   <p class="small">Ключът остава само в това приложение и се праща единствено до Google. Гласът ти също отива при Google, затова не диктувай поверителни неща по дела на клиенти.</p>
 </section>
 
@@ -83,8 +84,8 @@
     <option value="Fenrir">Fenrir, енергичен</option>
     <option value="Kore">Kore, женски</option>
   </select>
-  <label class="check"><input id="barge" type="checkbox"> Може да го прекъсвам, докато говори</label>
-  <p class="small">Изключи го, ако Jarvis се чува сам и спира по средата.</p>
+  <label class="check"><input id="barge" type="checkbox"> Може да го прекъсвам с глас</label>
+  <p class="small">Включвай го само със слушалки. На високоговорител Jarvis чува себе си и спира по средата. Без него го спираш с докосване.</p>
   <h2>Твоят Google акаунт</h2>
   <p id="linkState" role="status"></p>
   <form id="linkForm">
@@ -95,6 +96,8 @@
   <button class="ghost" id="unlink" type="button">Прекъсни връзката на този телефон</button>
   <h2>Какво помни</h2>
   <ul id="mem"></ul>
+  <h2>Последни проблеми</h2>
+  <pre id="log" class="small"></pre>
   <button class="ghost" id="rekey" type="button">Смени ключа</button>
   <button id="close" type="button">Готово</button>
 </section>

@@ -1,14 +1,26 @@
 'use strict';
 const $=i=>document.getElementById(i);
-const store={get:(k,d)=>{try{const v=localStorage.getItem('jarvis.'+k);return v===null?d:JSON.parse(v)}catch{return d}},set:(k,v)=>{try{localStorage.setItem('jarvis.'+k,JSON.stringify(v))}catch{}}};
+const store={get:(k,d)=>{try{const v=localStorage.getItem('jarvis.'+k);return v===null?d:JSON.parse(v)}catch{return d}},set:(k,v)=>{try{localStorage.setItem('jarvis.'+k,JSON.stringify(v))}catch{}vault('readwrite',o=>o.put(v,k)).catch(()=>{})}};
+/* A second copy of the settings, because iOS can drop localStorage when the app is closed right after a change. */
+const vault=(mode,act)=>new Promise((ok,no)=>{const q=indexedDB.open('jarvis',1);q.onupgradeneeded=()=>q.result.createObjectStore('kv');q.onerror=()=>no(q.error);q.onsuccess=()=>{const t=q.result.transaction('kv',mode),x=act(t.objectStore('kv'));t.oncomplete=()=>{q.result.close();ok(x.result)};t.onerror=t.onabort=()=>{q.result.close();no(t.error)}}});
+async function restore(){
+  for(const k of['key','reader','name','voice','mem','acts']){
+    const here=localStorage.getItem('jarvis.'+k);
+    try{if(here!==null)await vault('readwrite',o=>o.put(JSON.parse(here),k));else{const v=await vault('readonly',o=>o.get(k));if(v!==undefined)localStorage.setItem('jarvis.'+k,JSON.stringify(v))}}catch{}
+  }
+  navigator.storage?.persist?.().catch(()=>{});
+}
+/* Technical events only, never what was said. Shown in the settings, so a problem can be found from a screenshot. */
+const log=t=>{const l=store.get('log',[]);l.push(new Date().toLocaleTimeString('bg-BG',{hour12:false}).replace(/[^\d:]/g,'')+' '+t);store.set('log',l.slice(-14))};
 const URL_='wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=';
 const MODELS=['gemini-live-1','gemini-4-live','gemini-3.8-live'];
-const LABEL={idle:'Докосни ме и говори',connecting:'Събуждам се',listening:'Слушам',thinking:'Мисля',speaking:'Говоря'};
+const LABEL={idle:'Докосни ме и говори',connecting:'Събуждам се',listening:'Слушам',thinking:'Мисля',speaking:'Говоря. Докосни ме да спра.'};
 
 let ctx,mic,micNode,inA,outA,outGain,ws,wake;
 let live=false,ready=false,tries=0,model=0,handle=null,playAt=0,sources=new Set(),busy=0,turnDone=true,newYou=true,newHe=true,attempt=0;
+let skip=false,held=[],late=[],lastMic=0,zeros=0,badCtx=0,fixedAt=0,stallAt=0,heard=false,voiced=0,quiet=0,waiting=0,badKey=0,cancelled=new Set();
 
-const set=s=>{document.body.dataset.s=s;Orb.state=s;$('state').textContent=LABEL[s];$('end').hidden=!live;drawHint();$('core').setAttribute('aria-label',live?'Край на разговора':'Говори с Jarvis')};
+const set=s=>{document.body.dataset.s=s;Orb.state=s;$('state').textContent=LABEL[s];$('end').hidden=!live;drawHint();$('core').setAttribute('aria-label',s==='speaking'?'Спри отговора':live?'Край на разговора':'Говори с Jarvis')};
 const note=t=>{$('note').textContent=t||''};
 
 /* ---- instructions and tools ---- */
@@ -97,7 +109,8 @@ function drawCard(){
   const a=$('askGo');a.textContent=c.busy?'Момент…':c.go;if(c.href)a.href=c.href;else a.removeAttribute('href');
   $('askNo').disabled=!!c.busy;c.at=performance.now();
 }
-function tell(t){if(ready&&ws?.readyState===1)ws.send(JSON.stringify({realtimeInput:{text:'(Съобщение от приложението: '+t+')'}}))}
+const tellRaw=t=>ws.send(JSON.stringify({realtimeInput:{text:t}}));
+function tell(t){if(ready&&ws?.readyState===1)tellRaw('(Съобщение от приложението: '+t+')')}
 $('askGo').onclick=async e=>{
   const c=cards[0];
   // A card that has just appeared under the finger must not take a tap meant for something else.
@@ -116,7 +129,7 @@ const tools=()=>[TOOLS[0],{functionDeclarations:[...TOOLS[1].functionDeclaration
 async function reader(body){
   // Plain text keeps this a simple request; Apps Script does not answer a preflight.
   const r=await fetch(READER,{method:'POST',body:JSON.stringify(body),credentials:'omit',signal:AbortSignal.timeout(45000)});
-  const j=await r.json();if(!j.ok){if(j.error==='unauthorized'&&body.key){store.set('reader','');handle=null;drawHint()}throw new Error(j.error)}return j.result;
+  const j=await r.json();if(!j.ok){if(j.error==='unauthorized'&&body.key){store.set('cut',true);drawHint()}throw new Error(j.error)}if(body.key&&store.get('cut',false)){store.set('cut',false);drawHint()}return j.result;
 }
 async function pdfText(b64){
   const lib=await import('./pdf/pdf.min.mjs');lib.GlobalWorkerOptions.workerSrc='pdf/pdf.worker.min.mjs';
@@ -143,35 +156,69 @@ async function runTool({name,args}){
 }
 
 /* ---- sound ---- */
+const soon=(p,ms,what)=>Promise.race([p,new Promise((_,no)=>setTimeout(()=>no(new Error(what)),ms))]);
 async function openSound(){
-  // Called first thing in the tap, because iOS only unlocks sound inside one.
-  if(!ctx||ctx.state==='closed'){
-    ctx=new(window.AudioContext||window.webkitAudioContext)();
-    outGain=ctx.createGain();outA=ctx.createAnalyser();outA.fftSize=256;outA.smoothingTimeConstant=.75;
-    outGain.connect(outA);outA.connect(ctx.destination);
-  }
-  const resumed=ctx.resume();
+  // Called first thing in the tap, because iOS only unlocks sound inside one. A new context every time:
+  // one that has been in the background can stay silent, or never finish resume().
+  const c=ctx=new(window.AudioContext||window.webkitAudioContext)();
+  outGain=c.createGain();outA=c.createAnalyser();outA.fftSize=256;outA.smoothingTimeConstant=.75;
+  outGain.connect(outA);outA.connect(c.destination);
+  const resumed=c.resume().catch(()=>{});
   try{if(navigator.audioSession)navigator.audioSession.type='play-and-record'}catch{}
-  mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
-  await resumed;
-  if(!ctx.hasMic){await ctx.audioWorklet.addModule('mic-worklet.js');ctx.hasMic=true}
+  const m=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+  if(ctx!==c||!live){m.getTracks().forEach(t=>t.stop());c.close().catch(()=>{});throw new Error('stale')}
+  mic=m;
+  await soon(resumed,3000,'resume').catch(()=>{});
+  if(c.state!=='running')await soon(c.resume(),2000,'resume').catch(()=>{});
+  await soon(c.audioWorklet.addModule('mic-worklet.js'),8000,'worklet');
+  if(ctx!==c||!live)throw new Error('stale');
 }
+function closeSound(){hush();dropMic();const c=ctx;ctx=null;c?.close?.().catch(()=>{})}
+/* While Jarvis speaks, and a moment after, the microphone hears the loudspeaker. Google then takes that for the person
+   and cuts the answer, so silence is sent instead. A tap stops him. */
+const gated=()=>!store.get('voiceStop',false)&&!!ctx&&ctx.state==='running'&&playAt>0&&ctx.currentTime<playAt+.35;
 function plugMic(){
   const src=ctx.createMediaStreamSource(mic);
   micNode=new AudioWorkletNode(ctx,'mic',{numberOfOutputs:1});
   inA=ctx.createAnalyser();inA.fftSize=256;inA.smoothingTimeConstant=.75;
   const mute=ctx.createGain();mute.gain.value=0;
   src.connect(inA);src.connect(micNode);micNode.connect(mute);mute.connect(ctx.destination);
+  lastMic=performance.now();zeros=voiced=quiet=0;heard=false;
   micNode.port.onmessage=e=>{
-    if(!ready||ws?.readyState!==1)return;
-    if(!store.get('barge',true)&&sources.size)return;
-    ws.send(JSON.stringify({realtimeInput:{audio:{data:b64(e.data),mimeType:'audio/pcm;rate=16000'}}}));
+    const x=new Int16Array(e.data);let sum=0;for(const v of x)sum+=v*v;
+    const level=Math.sqrt(sum/x.length)/32768,shut=gated();lastMic=performance.now();
+    if(shut)x.fill(0);
+    else{
+      if(sum)heard=true;zeros=sum?0:zeros+1;
+      if(level>.03){voiced++;quiet=0}else if(++quiet===20){if(voiced>12&&!waiting&&!busy)waiting=lastMic;voiced=0}
+    }
+    const m=JSON.stringify({realtimeInput:{audio:{data:b64(e.data),mimeType:'audio/pcm;rate=16000'}}});
+    // What is said during a short reconnect is kept and sent after it.
+    if(ready&&ws?.readyState===1)ws.send(m);else if(handle&&!shut){held.push(m);if(held.length>250)held.shift()}
   };
-  mic.getAudioTracks()[0].onended=()=>{if(live)stop('Микрофонът спря. Докосни ме пак.')};
+  mic.getAudioTracks()[0].onended=()=>{if(live)fixSound('микрофонът спря')};
 }
+/* Once a second: is the sound running, is the microphone alive, does Google still answer? Repairs what has stopped. */
+async function fixSound(why){
+  if(!live||performance.now()-fixedAt<8000)return;
+  fixedAt=performance.now();log('звук: '+why);closeSound();turnDone=true;set('connecting');
+  const mine=attempt;
+  try{await openSound();if(!live)return;plugMic();if(ctx.state!=='running')throw new Error('silent');if(ready)set('listening')}
+  catch(e){if(live&&e.message!=='stale'){log('звукът не тръгна');stop('Звукът спря. Докосни ме и продължаваме.')}}
+}
+setInterval(()=>{
+  if(!live||!micNode||document.hidden)return;
+  const now=performance.now();
+  if(ctx.state!=='running'){ctx.resume().catch(()=>{});if(++badCtx>=3){badCtx=0;fixSound('пауза от телефона')}return}
+  badCtx=0;
+  if(now-lastMic>3000)return void fixSound('микрофонът мълчи');
+  if(zeros>150&&(!heard||mic?.getAudioTracks()[0]?.muted)&&now-fixedAt>20000)return void fixSound('празен звук');
+  if(ready&&ws?.bufferedAmount>150000){log('връзката е задръстена');return reconnect()}
+  if(ready&&waiting&&!busy&&!sources.size&&now-waiting>9000&&now-stallAt>30000){waiting=0;stallAt=now;log('няма отговор');reconnect()}
+},1000);
 function b64(buf){const u=new Uint8Array(buf);let s='';for(let i=0;i<u.length;i++)s+=String.fromCharCode(u[i]);return btoa(s)}
 function play(data,rate){
-  const bin=atob(data),n=bin.length>>1;if(!n)return;
+  const bin=atob(data),n=bin.length>>1;if(!n||!ctx)return;
   const buf=ctx.createBuffer(1,n,rate),ch=buf.getChannelData(0);
   for(let i=0;i<n;i++){let v=bin.charCodeAt(2*i)|bin.charCodeAt(2*i+1)<<8;if(v>32767)v-=65536;ch[i]=v/32768}
   const s=ctx.createBufferSource();s.buffer=buf;s.connect(outGain);
@@ -183,7 +230,7 @@ function hush(){for(const s of sources){s.onended=null;try{s.stop()}catch{}}sour
 
 /* ---- conversation ---- */
 function connect(){
-  const id=++attempt;const fresh=!handle;let setupDone=false;ready=false;
+  const id=++attempt;const fresh=!handle;waiting=0;let setupDone=false;ready=false;
   const sock=ws=new WebSocket(URL_+encodeURIComponent(store.get('key','')));
   sock.binaryType='arraybuffer'; // decoded at once, so messages keep their order
   const slow=setTimeout(()=>sock.close(),12000);
@@ -200,26 +247,38 @@ function connect(){
     if(id!==attempt||!live)return;
     let m;try{m=JSON.parse(raw)}catch{return}
     if(m.setupComplete){
-      clearTimeout(slow);setupDone=ready=true;tries=0;set('listening');
+      clearTimeout(slow);setupDone=ready=true;tries=0;badKey=0;skip=false;if(!sources.size)set('listening');
+      if(fresh)held=[];for(const m of held.splice(0))sock.send(m);for(const t of late.splice(0))sock.send(JSON.stringify({realtimeInput:{text:t}}));
       if(fresh)sock.send(JSON.stringify({realtimeInput:{text:'(Приложението току-що се отвори. Поздрави ме с едно кратко изречение според часа.)'}}));
     }
     if(m.sessionResumptionUpdate?.resumable&&m.sessionResumptionUpdate.newHandle)handle=m.sessionResumptionUpdate.newHandle;
-    if(m.goAway&&handle&&!busy){reconnect();return}
+    if(m.toolCall||m.serverContent)waiting=0;
+    for(const i of m.toolCallCancellation?.ids||[])cancelled.add(i);
+    if(m.goAway&&handle&&!busy){log('смяна на връзката');reconnect();return}
     if(m.toolCall){
       const calls=m.toolCall.functionCalls||[];busy++;if(!sources.size)set('thinking');
-      Promise.all(calls.map(async f=>({id:f.id,name:f.name,response:{result:await runTool(f)}}))).then(functionResponses=>{busy--;if(sock.readyState===1)sock.send(JSON.stringify({toolResponse:{functionResponses}}))});
+      Promise.all(calls.map(async f=>({id:f.id,name:f.name,response:{result:await runTool(f)}}))).then(functionResponses=>{busy--;if(!live)return;
+        const left=functionResponses.filter(x=>!cancelled.delete(x.id));if(!left.length)return;
+        waiting=performance.now();
+        if(id===attempt&&sock.readyState===1)sock.send(JSON.stringify({toolResponse:{functionResponses:left}}));
+        else{const t='(Резултат от проверката, поискана преди прекъсването: '+JSON.stringify(left.map(x=>({name:x.name,result:x.response.result}))).slice(0,20000)+')';if(ready&&ws?.readyState===1)tellRaw(t);else late.push(t)}});
     }
     const c=m.serverContent;if(!c)return;
-    if(c.interrupted){hush();turnDone=true;newHe=true;set('listening')}
-    if(c.inputTranscription?.text){if(newYou){$('you').textContent='';$('he').textContent='';newYou=false}$('you').textContent+=c.inputTranscription.text}
-    for(const p of c.modelTurn?.parts||[])if(p.inlineData?.data){turnDone=false;play(p.inlineData.data,+(/rate=(\d+)/.exec(p.inlineData.mimeType||'')||[])[1]||24000)}
-    if(c.outputTranscription?.text){if(newHe){$('he').textContent='';newHe=false}newYou=true;$('he').textContent+=c.outputTranscription.text;const t=$('he');t.scrollTop=t.scrollHeight}
+    if(c.interrupted){skip=false;hush();turnDone=true;newHe=true;set('listening')}
+    if(c.inputTranscription?.text){skip=false;if(newYou){$('you').textContent='';$('he').textContent='';newYou=false}$('you').textContent+=c.inputTranscription.text}
+    for(const p of c.modelTurn?.parts||[])if(p.inlineData?.data&&!skip){turnDone=false;play(p.inlineData.data,+(/rate=(\d+)/.exec(p.inlineData.mimeType||'')||[])[1]||24000)}
+    if(c.outputTranscription?.text&&!skip){if(newHe){$('he').textContent='';newHe=false}newYou=true;$('he').textContent+=c.outputTranscription.text;const t=$('he');t.scrollTop=t.scrollHeight}
+    if(c.generationComplete||c.turnComplete)skip=false;
     if(c.turnComplete){turnDone=true;newHe=newYou=true;if(!sources.size)set('listening')}
   };
   sock.onclose=e=>{
     clearTimeout(slow);if(id!==attempt||!live)return;ready=false;
     const why=e.reason||'';
-    if(/api key|api_key|unauthenticated|credential/i.test(why)){stop();store.set('key','');show('setup','Ключът не беше приет. Провери дали е копиран целият.');return}
+    if(why||!setupDone)log('връзка '+e.code+' '+why.slice(0,70));
+    if(/api key|api_key|unauthenticated|credential/i.test(why)){
+      // The saved key is never deleted here: Google sometimes refuses a good key for a moment.
+      if(++badKey<3){set('connecting');setTimeout(()=>{if(live&&id===attempt)connect()},1500*badKey);return}
+      badKey=0;stop();show('setup','Google не прие ключа. Той още е записан, затова първо опитай пак. Ако не стане, постави го отново целия.');return}
     if(/quota|exhausted|billing|rate limit/i.test(why)){stop('Лимитът на ключа в Google е свършил. Опитай по-късно.');return}
     if(!setupDone&&/model|not found|not supported/i.test(why)&&model<MODELS.length-1){model++;connect();return}
     if(!setupDone)handle=null;
@@ -232,11 +291,11 @@ function reconnect(){const old=ws;connect();try{old.close()}catch{}}
 async function start(){
   if(live)return;
   if(!store.get('key','')){show('setup');return}
-  live=true;tries=0;turnDone=newYou=newHe=true;note('');$('you').textContent=$('he').textContent='';set('connecting');
+  live=true;tries=badKey=busy=0;held=[];late=[];cancelled.clear();badCtx=0;fixedAt=performance.now();turnDone=newYou=newHe=true;note('');$('you').textContent=$('he').textContent='';set('connecting');
   const mine=attempt;
   try{await openSound()}
-  catch(e){stop(e.name==='NotAllowedError'?'Нямам достъп до микрофона. Докосни ме пак и избери „Разреши“.':e.name==='NotFoundError'?'Не намирам микрофон.':'Микрофонът не тръгна. Затвори Jarvis напълно и го отвори пак.');return}
-  if(!live||mine!==attempt){dropMic();return}
+  catch(e){if(e.message==='stale')return;log('старт: '+e.name+' '+e.message.slice(0,40));stop(e.name==='NotAllowedError'?'Нямам достъп до микрофона. Докосни ме пак и избери „Разреши“.':e.name==='NotFoundError'?'Не намирам микрофон.':'Микрофонът не тръгна. Затвори Jarvis напълно и го отвори пак.');return}
+  if(!live||mine!==attempt)return;
   plugMic();connect();
   try{wake=await navigator.wakeLock?.request('screen')}catch{}
   if(!live)dropWake();
@@ -244,32 +303,33 @@ async function start(){
 function dropMic(){mic?.getTracks().forEach(t=>{t.onended=null;t.stop()});mic=null;if(micNode){micNode.port.onmessage=null;micNode.disconnect();micNode=null}inA=null}
 function dropWake(){wake?.release?.().catch(()=>{});wake=null}
 function stop(msg){
-  live=ready=false;attempt++;hush();dropMic();dropWake();
+  live=ready=false;attempt++;closeSound();dropWake();held=[];waiting=0;
   try{ws?.close()}catch{}ws=null;set('idle');if(msg)note(msg);
 }
 
 /* ---- screens ---- */
-function show(id,msg){for(const s of document.querySelectorAll('.sheet'))s.hidden=s.id!==id;$('hud').inert=!!id;if(msg)alertIn(id,msg)}
+function show(id,msg){$('retry').hidden=!store.get('key','');for(const s of document.querySelectorAll('.sheet'))s.hidden=s.id!==id;$('hud').inert=!!id;if(msg)alertIn(id,msg)}
 function alertIn(id,msg){let p=$(id).querySelector('[role=alert]');if(!p){p=document.createElement('p');p.setAttribute('role','alert');p.style.color='var(--gold)';$(id).querySelector('h1').after(p)}p.textContent=msg}
 function drawMem(){
   const mem=store.get('mem',[]);
   $('mem').replaceChildren(...(mem.length?mem.map(f=>{const li=document.createElement('li'),s=document.createElement('span'),b=document.createElement('button');s.textContent=f;b.type='button';b.textContent='Забрави';b.onclick=()=>{store.set('mem',store.get('mem',[]).filter(x=>x!==f));drawMem()};li.append(s,b);return li}):[Object.assign(document.createElement('li'),{textContent:'Още нищо. Кажи му „Запомни, че…“.'})]));
 }
-$('core').onclick=()=>live?stop():start();
+$('core').onclick=()=>{if(!live)start();else if(sources.size){skip=!turnDone;hush();turnDone=true;newHe=newYou=true;set('listening')}else stop()};
 $('end').onclick=()=>stop();
 $('hint').onclick=()=>{$('gear').onclick();$('code').focus()};
-$('gear').onclick=()=>{if(live)stop();$('name').value=store.get('name','сър');$('voice').value=store.get('voice','Charon');$('barge').checked=store.get('barge',true);drawMem();drawLink();show('settings')};
-const drawHint=()=>{$('hint').hidden=linked()||live};
-function drawLink(msg){const on=linked();$('linkState').textContent=msg||(!READER?'Още не е готово.':on?acts()?'Свързано. Jarvis чете, а промени прави само след твое потвърждение.':'Свързано. Jarvis може само да чете.':'Не е свързано.');$('linkForm').hidden=on||!READER;$('unlink').hidden=!on}
+$('gear').onclick=()=>{if(live)stop();$('name').value=store.get('name','сър');$('voice').value=store.get('voice','Charon');$('log').textContent=store.get('log',[]).join('\n')||'Няма записани проблеми.';$('barge').checked=store.get('voiceStop',false);drawMem();drawLink();show('settings')};
+const drawHint=()=>{$('hint').hidden=live||linked()&&!store.get('cut',false)};
+function drawLink(msg){const on=linked();$('linkState').textContent=msg||(store.get('cut',false)?'Връзката е прекъсната. Трябва нов код от чата.':!READER?'Още не е готово.':on?acts()?'Свързано. Jarvis чете, а промени прави само след твое потвърждение.':'Свързано. Jarvis може само да чете.':'Не е свързано.');$('linkForm').hidden=on&&!store.get('cut',false)||!READER;$('unlink').hidden=!on}
 $('linkForm').onsubmit=async e=>{
   e.preventDefault();const b=e.target.querySelector('button');if(b.disabled)return;b.disabled=true;drawLink('Свързвам…');
-  try{store.set('reader',await reader({tool:'pair',code:$('code').value}));handle=null;$('code').value='';await learnActs();drawLink()}
+  try{store.set('reader',await reader({tool:'pair',code:$('code').value}));store.set('cut',false);handle=null;$('code').value='';await learnActs();drawLink()}
   catch(x){drawLink(x.message==='wrong code'?'Кодът не е верен.':x.message==='expired'?'Кодът е изтекъл. Поискай нов в чата.':'Не успях да се свържа. Опитай пак.')}
   finally{b.disabled=false}
 };
 $('unlink').onclick=()=>{store.set('reader','');handle=null;drawLink()};
-$('close').onclick=()=>{store.set('name',$('name').value.trim()||'сър');if(store.get('voice','Charon')!==$('voice').value)handle=null;store.set('voice',$('voice').value);store.set('barge',$('barge').checked);drawHint();show()};
+$('close').onclick=()=>{store.set('name',$('name').value.trim()||'сър');if(store.get('voice','Charon')!==$('voice').value)handle=null;store.set('voice',$('voice').value);if(store.get('voiceStop',false)!==$('barge').checked)handle=null;store.set('voiceStop',$('barge').checked);drawHint();show()};
 $('rekey').onclick=()=>{$('key').value='';show('setup')};
+$('retry').onclick=()=>{show();start()};
 $('keyForm').onsubmit=e=>{e.preventDefault();const k=$('key').value.trim();if(!k)return;store.set('key',k);handle=null;model=0;$('key').value='';show();start()};
 $('skip').onclick=()=>show(store.get('key','')?'':'setup');
 // iOS cuts the microphone in the background, so end cleanly instead of hanging.
@@ -289,6 +349,6 @@ const bands=new Uint8Array(128);
 
 const standalone=navigator.standalone===true||matchMedia('(display-mode:standalone)').matches;
 const ios=/iPhone|iPad|iPod/.test(navigator.userAgent);
-set('idle');learnActs();
-show(ios&&!standalone?'install':store.get('key','')?'':'setup');
+set('idle');
+restore().then(()=>{learnActs();show(ios&&!standalone?'install':store.get('key','')?'':'setup');set('idle')});
 if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
